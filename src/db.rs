@@ -41,6 +41,8 @@ pub struct Run {
     pub started_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
+    /// Opt this run out of alert delivery (failed/stalled/done pings).
+    pub notify: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +89,21 @@ pub fn open(path: &str) -> Result<Connection> {
 
 pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA).context("create schema")?;
+    migrate(conn)?;
+    Ok(())
+}
+
+/// Lightweight forward migrations for databases created by older versions.
+fn migrate(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(runs)")?;
+    let has_notify = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "notify");
+    if !has_notify {
+        conn.execute_batch("ALTER TABLE runs ADD COLUMN notify INTEGER NOT NULL DEFAULT 1;")
+            .context("add notify column")?;
+    }
     Ok(())
 }
 
@@ -106,6 +123,7 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL,
     finished_at INTEGER,
+    notify      INTEGER NOT NULL DEFAULT 1,
     UNIQUE (project, slug)
 );
 
@@ -135,7 +153,7 @@ CREATE TABLE IF NOT EXISTS panels (
 "#;
 
 const RUN_COLS: &str =
-    "id, project, slug, name, status, done, total, message, tags, metadata, stall_after, started_at, updated_at, finished_at";
+    "id, project, slug, name, status, done, total, message, tags, metadata, stall_after, started_at, updated_at, finished_at, notify";
 
 fn run_from_row(row: &rusqlite::Row) -> rusqlite::Result<Run> {
     let tags_json: String = row.get(8)?;
@@ -155,6 +173,7 @@ fn run_from_row(row: &rusqlite::Row) -> rusqlite::Result<Run> {
         started_at: row.get(11)?,
         updated_at: row.get(12)?,
         finished_at: row.get(13)?,
+        notify: row.get(14)?,
     })
 }
 
@@ -172,13 +191,14 @@ pub fn upsert_run(
     tags: &[String],
     metadata: &Value,
     stall_after: Option<i64>,
+    notify: Option<bool>,
 ) -> Result<Run> {
     let now = now_ms();
     let tags_json = serde_json::to_string(tags)?;
     let meta_json = serde_json::to_string(metadata)?;
     conn.execute(
-        "INSERT INTO runs (project, slug, name, status, done, total, message, tags, metadata, stall_after, started_at, updated_at)
-         VALUES (?1, ?2, COALESCE(?3, ?2 || '/' || ?2), 'running', 0, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+        "INSERT INTO runs (project, slug, name, status, done, total, message, tags, metadata, stall_after, started_at, updated_at, notify)
+         VALUES (?1, ?2, COALESCE(?3, ?2 || '/' || ?2), 'running', 0, ?4, ?5, ?6, ?7, ?8, ?9, ?9, COALESCE(?10, 1))
          ON CONFLICT(project, slug) DO UPDATE SET
              name        = COALESCE(?3, runs.name),
              total       = COALESCE(?4, runs.total),
@@ -186,17 +206,19 @@ pub fn upsert_run(
              tags        = CASE WHEN ?6 != '[]' THEN excluded.tags ELSE runs.tags END,
              metadata    = CASE WHEN ?7 != '{}' AND ?7 != 'null' THEN excluded.metadata ELSE runs.metadata END,
              stall_after = COALESCE(?8, runs.stall_after),
+             notify      = COALESCE(?10, runs.notify),
              updated_at  = ?9,
              status      = CASE WHEN runs.status IN ('done', 'failed') THEN 'running' ELSE runs.status END,
              finished_at = CASE WHEN runs.status IN ('done', 'failed') THEN NULL ELSE runs.finished_at END",
-        params![project, slug, name, total, message, tags_json, meta_json, stall_after, now],
+        params![project, slug, name, total, message, tags_json, meta_json, stall_after, now, notify],
     )?;
     get_run(conn, project, slug)?.ok_or_else(|| anyhow::anyhow!("run vanished after upsert"))
 }
 
-/// Partial update. Returns `None` if the run does not exist.
-/// Setting status to done/failed stamps `finished_at`; any update revives a
-/// `stalled` run back to `running`.
+/// Partial update. Returns `None` if the run does not exist, otherwise the
+/// **previous** status together with the updated run (callers use the
+/// transition for alerting). Setting status to done/failed stamps
+/// `finished_at`; any update revives a `stalled` run back to `running`.
 #[allow(clippy::too_many_arguments)]
 pub fn patch_run(
     conn: &Connection,
@@ -208,11 +230,13 @@ pub fn patch_run(
     message: Option<&str>,
     metadata: Option<&Value>,
     stall_after: Option<i64>,
-) -> Result<Option<Run>> {
+    notify: Option<bool>,
+) -> Result<Option<(String, Run)>> {
     let cur = match get_run(conn, project, slug)? {
         Some(r) => r,
         None => return Ok(None),
     };
+    let prev_status = cur.status.clone();
     if let Some(s) = status {
         if !SETTABLE_STATUSES.contains(&s) {
             bail!("status must be one of {SETTABLE_STATUSES:?}, got {s:?}");
@@ -257,7 +281,8 @@ pub fn patch_run(
     let meta_json = serde_json::to_string(&metadata)?;
     conn.execute(
         "UPDATE runs SET status = ?3, done = ?4, total = ?5, message = ?6, metadata = ?7,
-                stall_after = COALESCE(?8, stall_after), updated_at = ?9, finished_at = ?10
+                stall_after = COALESCE(?8, stall_after), updated_at = ?9, finished_at = ?10,
+                notify = COALESCE(?11, notify)
          WHERE id = ?1",
         params![
             cur.id,
@@ -269,10 +294,11 @@ pub fn patch_run(
             meta_json,
             stall_after,
             now,
-            finished_at
+            finished_at,
+            notify
         ],
     )?;
-    get_run(conn, project, slug)
+    Ok(get_run(conn, project, slug)?.map(|run| (prev_status, run)))
 }
 
 pub fn get_run(conn: &Connection, project: &str, slug: &str) -> Result<Option<Run>> {
@@ -507,15 +533,39 @@ pub fn delete_panel(conn: &Connection, run_id: i64, pid: &str) -> Result<bool> {
 }
 
 /// Flip `running` runs whose last update is older than their (or the default)
-/// stall threshold to `stalled`. Returns the number flipped.
-pub fn mark_stalled(conn: &Connection, default_stall_after_secs: i64) -> Result<usize> {
-    let n = conn.execute(
-        "UPDATE runs SET status = 'stalled'
-         WHERE status = 'running'
-           AND updated_at < ?1 - COALESCE(stall_after, ?2) * 1000",
-        params![now_ms(), default_stall_after_secs],
-    )?;
-    Ok(n)
+/// stall threshold to `stalled`. Returns the runs that flipped (for alerting).
+pub fn mark_stalled(conn: &Connection, default_stall_after_secs: i64) -> Result<Vec<Run>> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM runs
+             WHERE status = 'running'
+               AND updated_at < ?1 - COALESCE(stall_after, ?2) * 1000",
+        )?;
+        let rows = stmt.query_map(params![now_ms(), default_stall_after_secs], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for id in &ids {
+        conn.execute(
+            "UPDATE runs SET status = 'stalled' WHERE id = ?1",
+            params![id],
+        )?;
+    }
+    let mut flipped = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(run) = conn
+            .query_row(
+                &format!("SELECT {RUN_COLS} FROM runs WHERE id = ?1"),
+                params![id],
+                run_from_row,
+            )
+            .optional()?
+        {
+            flipped.push(run);
+        }
+    }
+    Ok(flipped)
 }
 
 #[cfg(test)]
@@ -546,6 +596,7 @@ mod tests {
             &tags(&["ml"]),
             &json!({"model": "x"}),
             None,
+            None,
         )
         .unwrap();
         let b = upsert_run(
@@ -557,6 +608,7 @@ mod tests {
             None,
             &[],
             &json!({}),
+            None,
             None,
         )
         .unwrap();
@@ -571,13 +623,49 @@ mod tests {
     #[test]
     fn upsert_reopens_finished_run() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
-        patch_run(&conn, "p", "s", Some("done"), None, None, None, None, None).unwrap();
-        let r = patch_run(&conn, "p", "s", None, None, None, None, None, None)
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
+        patch_run(
+            &conn,
+            "p",
+            "s",
+            Some("done"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let (_, r) = patch_run(&conn, "p", "s", None, None, None, None, None, None, None)
             .unwrap()
             .unwrap();
         assert_eq!(r.status, "done");
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         let r = get_run(&conn, "p", "s").unwrap().unwrap();
         assert_eq!(r.status, "running");
         assert_eq!(r.finished_at, None);
@@ -586,7 +674,19 @@ mod tests {
     #[test]
     fn patch_progress_and_status() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, Some(10), None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            Some(10),
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         patch_run(
             &conn,
             "p",
@@ -595,6 +695,7 @@ mod tests {
             Some(5),
             None,
             Some("halfway"),
+            None,
             None,
             None,
         )
@@ -607,6 +708,7 @@ mod tests {
             "p",
             "s",
             Some("failed"),
+            None,
             None,
             None,
             None,
@@ -633,12 +735,25 @@ mod tests {
     #[test]
     fn patch_validates_status() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         assert!(patch_run(
             &conn,
             "p",
             "s",
             Some("exploded"),
+            None,
             None,
             None,
             None,
@@ -655,6 +770,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             None
         )
         .unwrap()
@@ -664,7 +780,19 @@ mod tests {
     #[test]
     fn events_batch_and_prune() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         let id = get_run_id(&conn, "p", "s").unwrap().unwrap();
         let batch: Vec<(String, Option<String>, Option<f64>, Value)> = (0..10)
             .map(|i| {
@@ -706,9 +834,21 @@ mod tests {
     #[test]
     fn events_revive_stalled_run() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), Some(0)).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            Some(0),
+            None,
+        )
+        .unwrap();
         conn.execute("UPDATE runs SET updated_at = 0", []).unwrap();
-        assert_eq!(mark_stalled(&conn, 300).unwrap(), 1);
+        assert_eq!(mark_stalled(&conn, 300).unwrap().len(), 1);
         assert_eq!(get_run(&conn, "p", "s").unwrap().unwrap().status, "stalled");
         push_events(
             &conn,
@@ -733,6 +873,7 @@ mod tests {
             &[],
             &json!({}),
             Some(0),
+            None,
         )
         .unwrap();
         upsert_run(
@@ -745,6 +886,7 @@ mod tests {
             &[],
             &json!({}),
             None,
+            None,
         )
         .unwrap();
         // both last updated 60s ago: "quick" (stall_after=0) stalls, "slowpoke" (default 300s) does not
@@ -753,7 +895,7 @@ mod tests {
             params![now_ms() - 60_000],
         )
         .unwrap();
-        assert_eq!(mark_stalled(&conn, 300).unwrap(), 1); // only "quick" (stall_after=0)
+        assert_eq!(mark_stalled(&conn, 300).unwrap().len(), 1); // only "quick" (stall_after=0)
         assert_eq!(
             get_run(&conn, "p", "quick").unwrap().unwrap().status,
             "stalled"
@@ -767,7 +909,19 @@ mod tests {
     #[test]
     fn panels_upsert_keeps_widget() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         let id = get_run_id(&conn, "p", "s").unwrap().unwrap();
         upsert_panel(
             &conn,
@@ -794,7 +948,19 @@ mod tests {
     #[test]
     fn delete_run_cascades() {
         let conn = mem_db();
-        upsert_run(&conn, "p", "s", None, None, None, &[], &json!({}), None).unwrap();
+        upsert_run(
+            &conn,
+            "p",
+            "s",
+            None,
+            None,
+            None,
+            &[],
+            &json!({}),
+            None,
+            None,
+        )
+        .unwrap();
         let id = get_run_id(&conn, "p", "s").unwrap().unwrap();
         push_events(
             &conn,

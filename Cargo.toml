@@ -10,7 +10,7 @@ documentation = "https://seantater.github.io/runboard/skill.md"
 readme = "README.md"
 keywords = ["agents", "observability", "dashboard", "monitoring", "llm"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = ["artifacts/"]
+exclude = ["artifacts/", "python/"]
 
 [dependencies]
 anyhow = "1"
@@ -21,6 +21,8 @@ mime_guess = "2"
 rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"

@@ -30,8 +30,12 @@ agent process ── HTTP status/progress/events ──▶ runboard ──▶ yo
   in a sandboxed iframe (`default-src 'none'`, no network, no DOM access) with
   an audited `postMessage` bridge.
 - **Live updates** over SSE; browser notifications for failures, stalls, and completions.
+- **Push alerts** to ntfy or any webhook on failed/stalled/done transitions
+  (configured via TOML; per-run `notify: false` opt-out).
 - **Self-describing** — `GET /skill.md` is the full agent contract, served by
   the binary itself, so it always matches the running version.
+- **Python client** ([`runboard-client`](python/)) — zero-dependency wrapper
+  with batching, patch coalescing, heartbeats, and a `@track` decorator.
 
 ## Install
 
@@ -55,7 +59,15 @@ runboard --port 8080 --artifacts-dir ./reports --stall-after 600
 ```
 
 Options: `--bind` (default `127.0.0.1` — local only by design), `--port`,
-`--db`, `--artifacts-dir`, `--stall-after`.
+`--db`, `--artifacts-dir`, `--stall-after`, `--config`.
+
+### Alerts (optional)
+
+Copy [`config.example.toml`](config.example.toml) to
+`~/.config/runboard/config.toml` to push failed/stalled/done transitions to
+**ntfy** (phone) or a generic **webhook**. All settings have env-var overrides
+(`RUNBOARD_NTFY_TOPIC`, `RUNBOARD_WEBHOOK_URL`, …). Without config, alerts are
+simply off.
 
 Run it as a service so it's always there:
 
@@ -105,10 +117,29 @@ for both.
 - [Agent contract (`/skill.md`)](https://seantater.github.io/runboard/skill.md) — API reference, panel kinds, custom-widget protocol
 - [Help page](https://seantater.github.io/runboard/) — what the board tells you, prompts to give agents
 
+## Python clients
+
+```bash
+pip install runboard-client   # or: pip install git+https://github.com/SeanTater/runboard#subdirectory=python
+```
+
+```python
+from runboard import track
+
+@track(project="backtests", slug="q3-momentum", total=5000)
+def backtest():
+    ...
+```
+
+The client batches events, coalesces progress updates, heartbeats quiet runs
+(so long model fits don't show as stalled), and never breaks your job if the
+dashboard is down. See [`python/`](python/) for details.
+
 ## Development
 
 ```bash
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cd python && python -m unittest discover -s tests
 ```
 
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

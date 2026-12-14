@@ -4,6 +4,7 @@
 //! Agents report progress with plain HTTP calls (curl is enough); humans watch
 //! the board at localhost.
 
+mod alerts;
 mod api;
 mod db;
 
@@ -17,6 +18,7 @@ struct Args {
     db_path: String,
     artifacts_dir: Option<PathBuf>,
     stall_after: i64,
+    config: Option<String>,
 }
 
 impl Args {
@@ -26,6 +28,7 @@ impl Args {
         let mut db_path = default_db_path();
         let mut artifacts_dir = None;
         let mut stall_after = DEFAULT_STALL_AFTER_SECS;
+        let mut config = None;
 
         let mut argv = std::env::args().skip(1);
         while let Some(arg) = argv.next() {
@@ -44,6 +47,7 @@ impl Args {
                         return Err("stall-after must be >= 0".into());
                     }
                 }
+                "--config" => config = Some(next()?),
                 "-h" | "--help" => {
                     print_help();
                     std::process::exit(0);
@@ -61,6 +65,7 @@ impl Args {
             db_path,
             artifacts_dir,
             stall_after,
+            config,
         })
     }
 }
@@ -74,7 +79,8 @@ fn print_help() {
            --port <port>            port (default 7878)\n\
            --db <path>              SQLite file (default ~/.local/share/runboard/runboard.sqlite)\n\
            --artifacts-dir <path>   serve files under /artifacts/<path> for image panels\n\
-           --stall-after <secs>     default stall threshold (default {DEFAULT_STALL_AFTER_SECS})\n\n\
+           --stall-after <secs>     default stall threshold (default {DEFAULT_STALL_AFTER_SECS})\n\
+           --config <path>          alerts config TOML (default ~/.config/runboard/config.toml)\n\n\
          Agents: fetch http://127.0.0.1:7878/skill.md for the full reporting contract."
     );
 }
@@ -99,7 +105,28 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse().map_err(|e| anyhow::anyhow!("{e}\n\nrun with --help for usage"))?;
-    let state = api::AppState::new(&args.db_path, args.stall_after, args.artifacts_dir)?;
+    let config = alerts::load(args.config.as_deref());
+    let (alert_tx, alert_rx) = alerts::channel();
+    if config.alerts.is_enabled() {
+        alerts::spawn_dispatcher(config.alerts.clone(), alert_rx);
+        tracing::info!("alerts enabled");
+    } else {
+        // no targets configured: drain the channel so senders never block
+        std::thread::Builder::new()
+            .name("alert-noop".into())
+            .spawn(move || {
+                alert_rx
+                    .into_iter()
+                    .for_each(|a| tracing::debug!("alert (no targets): {}", a.run_key()))
+            })
+            .expect("spawn alert noop");
+    }
+    let state = api::AppState::new(
+        &args.db_path,
+        args.stall_after,
+        args.artifacts_dir,
+        alert_tx,
+    )?;
     let sweeper_state = state.clone();
     tokio::spawn(async move {
         api::stall_sweeper(sweeper_state, std::time::Duration::from_secs(5)).await;

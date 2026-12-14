@@ -22,6 +22,10 @@ framework — `curl` is a complete client.
 
 Base URL: `http://127.0.0.1:7878` (or whatever `$RUN_URL` is set to).
 
+**Python jobs:** `pip install runboard-client` gives you batching, patch
+coalescing, heartbeats, and a `@track` decorator for free — the contract below
+is what it implements. `curl` remains a complete client for everything else.
+
 ---
 
 ## Quickstart (three curls)
@@ -77,7 +81,8 @@ match `[A-Za-z0-9._-]+`.
   "message": "starting scrape",    // one-line status, shown on the card
   "tags": ["backtest"],
   "metadata": {"any": "json"},     // shown in run detail; not interpreted
-  "stall_after": 900               // seconds of silence before "stalled"
+  "stall_after": 900,              // seconds of silence before "stalled"
+  "notify": true                   // opt out of failed/stalled/done alerts
 }
 ```
 
@@ -210,5 +215,9 @@ Constraints (enforced by the server and the iframe sandbox):
 ## Notes
 
 - Runboard binds to `127.0.0.1` only; there is no auth. Do not expose it.
+- **Alerts:** the server can push failed/stalled/done transitions to ntfy or
+  a webhook (configured by the human operator via
+  `~/.config/runboard/config.toml`). Pass `"notify": false` when registering
+  throwaway or demo runs so they stay quiet.
 - This document is versioned with the binary — `GET /skill.md` always matches
   the server you're talking to.

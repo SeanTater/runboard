@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::alerts::Alert;
 use crate::db;
 
 pub const DEFAULT_STALL_AFTER_SECS: i64 = 300;
@@ -28,6 +29,7 @@ pub struct AppState {
     pub tx: broadcast::Sender<Value>,
     pub default_stall_after: i64,
     pub artifacts_dir: Option<PathBuf>,
+    pub alert_tx: std::sync::mpsc::SyncSender<Alert>,
 }
 
 impl AppState {
@@ -35,6 +37,7 @@ impl AppState {
         db_path: &str,
         default_stall_after: i64,
         artifacts_dir: Option<PathBuf>,
+        alert_tx: std::sync::mpsc::SyncSender<Alert>,
     ) -> anyhow::Result<Arc<Self>> {
         let conn = db::open(db_path)?;
         db::init(&conn)?;
@@ -44,7 +47,25 @@ impl AppState {
             tx,
             default_stall_after,
             artifacts_dir,
+            alert_tx,
         }))
+    }
+
+    /// Queue an alert if this run opted in. Delivery (and event filtering)
+    /// happens on the dispatcher thread; this never blocks the request.
+    fn alert_for(&self, run: &db::Run, event: &'static str) {
+        if !run.notify {
+            return;
+        }
+        let _ = self.alert_tx.try_send(Alert {
+            event,
+            project: run.project.clone(),
+            slug: run.slug.clone(),
+            name: run.name.clone(),
+            message: run.message.clone(),
+            done: run.done,
+            total: run.total,
+        });
     }
 
     fn notify(&self, what: &str, project: &str, slug: &str) {
@@ -98,11 +119,14 @@ pub async fn stall_sweeper(state: Arc<AppState>, interval: std::time::Duration) 
             let conn = state.lock();
             db::mark_stalled(&conn, state.default_stall_after).unwrap_or_else(|e| {
                 tracing::error!("stall sweep failed: {e:#}");
-                0
+                Vec::new()
             })
         };
-        if flipped > 0 {
-            tracing::warn!("{flipped} run(s) marked stalled");
+        if !flipped.is_empty() {
+            tracing::warn!("{} run(s) marked stalled", flipped.len());
+            for run in &flipped {
+                state.alert_for(run, "stalled");
+            }
             let _ = state
                 .tx
                 .send(json!({"type": "changed", "what": "stall-sweep"}));
@@ -159,6 +183,9 @@ pub struct CreateRun {
     pub metadata: Value,
     #[serde(default)]
     pub stall_after: Option<i64>,
+    /// Opt this run out of alert delivery.
+    #[serde(default)]
+    pub notify: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +202,8 @@ pub struct PatchRun {
     pub metadata: Option<Value>,
     #[serde(default)]
     pub stall_after: Option<i64>,
+    #[serde(default)]
+    pub notify: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -237,6 +266,7 @@ async fn create_run(State(state): State<Arc<AppState>>, Json(body): Json<CreateR
         &body.tags,
         &body.metadata,
         body.stall_after,
+        body.notify,
     ) {
         Ok(run) => {
             drop(conn);
@@ -263,10 +293,21 @@ async fn patch_run(
         body.message.as_deref(),
         body.metadata.as_ref(),
         body.stall_after,
+        body.notify,
     );
     match result {
-        Ok(Some(run)) => {
+        Ok(Some((prev_status, run))) => {
             drop(conn);
+            if prev_status != run.status && matches!(run.status.as_str(), "done" | "failed") {
+                state.alert_for(
+                    &run,
+                    if run.status == "done" {
+                        "done"
+                    } else {
+                        "failed"
+                    },
+                );
+            }
             state.notify("run", &project, &slug);
             ok_json(json!({"run": run}))
         }
@@ -630,7 +671,8 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_app() -> Router {
-        let state = AppState::new(":memory:", 300, None).unwrap();
+        let (alert_tx, _rx) = crate::alerts::channel();
+        let state = AppState::new(":memory:", 300, None, alert_tx).unwrap();
         router(state)
     }
 
@@ -880,6 +922,50 @@ mod tests {
         let body = body_text(resp).await;
         assert!(body.contains("widget-sdk.js"));
         assert!(body.contains("RunPanel.onUpdate"));
+    }
+
+    #[tokio::test]
+    async fn failed_run_emits_alert_unless_opted_out() {
+        let (alert_tx, alert_rx) = crate::alerts::channel();
+        let state = AppState::new(":memory:", 300, None, alert_tx).unwrap();
+        let app = router(state);
+        // opted-out run: no alert
+        app.clone()
+            .oneshot(post(
+                "/api/runs",
+                json!({"project": "p", "slug": "quiet", "notify": false}),
+            ))
+            .await
+            .unwrap();
+        app.clone()
+            .oneshot(patch("/api/runs/p/quiet", json!({"status": "failed"})))
+            .await
+            .unwrap();
+        // default run: alert on failure
+        app.clone()
+            .oneshot(post("/api/runs", json!({"project": "p", "slug": "loud"})))
+            .await
+            .unwrap();
+        app.clone()
+            .oneshot(patch("/api/runs/p/loud", json!({"status": "failed"})))
+            .await
+            .unwrap();
+        // re-patching the same terminal status must not re-alert (no transition)
+        app.clone()
+            .oneshot(patch("/api/runs/p/loud", json!({"status": "failed"})))
+            .await
+            .unwrap();
+        let mut alerts = Vec::new();
+        while let Ok(a) = alert_rx.try_recv() {
+            alerts.push(a);
+        }
+        assert_eq!(
+            alerts.len(),
+            1,
+            "expected exactly one alert, got {alerts:?}"
+        );
+        assert_eq!(alerts[0].slug, "loud");
+        assert_eq!(alerts[0].event, "failed");
     }
 
     #[tokio::test]

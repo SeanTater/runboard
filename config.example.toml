@@ -1,0 +1,26 @@
+# Runboard alerts — configuration example
+#
+# Copy to ~/.config/runboard/config.toml (or pass --config <path>).
+# Environment overrides: RUNBOARD_WEBHOOK_URL, RUNBOARD_NTFY_TOPIC,
+# RUNBOARD_NTFY_SERVER, RUNBOARD_BOARD_URL, RUNBOARD_ALERT_EVENTS.
+#
+# With no config, alerts are silently disabled — everything else works.
+
+[alerts]
+# Generic webhook: receives one JSON POST per alert.
+#webhook_url = "https://hooks.example.com/abc123"
+
+# ntfy: publish to a topic (app at https://ntfy, or any self-hosted server).
+ntfy_topic = "yourname/runboard"
+#ntfy_server = "https://ntfy.sh"
+
+# Which events alert. Default: ["failed", "stalled"].
+# "done" pings get noisy fast — opt in deliberately.
+#events = ["failed", "stalled"]
+
+# Public/base URL of your board, embedded in notification bodies so they're
+# one tap away from the run.
+#board_url = "http://127.0.0.1:7878"
+
+# Individual runs can opt out with "notify": false at registration or patch
+# time — useful for demos and throwaway jobs.
