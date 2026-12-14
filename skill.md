@@ -22,9 +22,13 @@ framework — `curl` is a complete client.
 
 Base URL: `http://127.0.0.1:7878` (or whatever `$RUN_URL` is set to).
 
-**Python jobs:** `pip install runboard-client` gives you batching, patch
-coalescing, heartbeats, and a `@track` decorator for free — the contract below
-is what it implements. `curl` remains a complete client for everything else.
+**Python jobs:** a thin wrapper ([runboard-client](https://github.com/SeanTater/runboard/tree/main/python),
+stdlib-only) implements the contract below for you — batching, patch
+coalescing, heartbeats, and a `@track` decorator. It is not on PyPI yet;
+until it is, install from git (`pip install
+git+https://github.com/SeanTater/runboard#subdirectory=python`) only if a
+wrapper is warranted, and prefer plain HTTP otherwise. `curl` is always a
+complete client.
 
 ---
 
