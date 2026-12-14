@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Runboard — how to use</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .help { max-width: 780px; margin: 0 auto; padding: 24px 20px 60px; }
+    .help h1 { font-size: 24px; margin-bottom: 4px; }
+    .help .lede { color: var(--muted); margin-bottom: 28px; }
+    .help h2 { font-size: 16px; margin: 28px 0 8px; color: var(--accent); }
+    .help p, .help li { line-height: 1.6; }
+    .help code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+    .prompt { position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 10px 0; }
+    .prompt pre { margin: 0; white-space: pre-wrap; font-size: 12.5px; line-height: 1.55; font-family: ui-monospace, monospace; }
+    .prompt button.copy {
+      position: absolute; top: 8px; right: 8px;
+      background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 6px; padding: 3px 10px; cursor: pointer; font-size: 11px;
+    }
+    .prompt button.copy:hover { color: var(--text); border-color: var(--accent); }
+    .prompt .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; }
+    .help a { color: var(--accent); }
+    .back { display: inline-block; margin-bottom: 20px; color: var(--muted); text-decoration: none; font-size: 13px; }
+    .back:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="help">
+    <a class="back" href="/">← back to the board</a>
+    <h1>Run<span style="color:var(--accent)">board</span></h1>
+    <p class="lede">
+      A local dashboard for long-running, agent-driven jobs — backtests, LLM batch jobs,
+      fine-tuning runs, RL rollouts, OCR pipelines. Your agents report progress over plain
+      HTTP; you watch progress bars, logs, charts, and alerts right here. No accounts,
+      no SDK, no framework: <code>curl</code> is a complete client.
+    </p>
+
+    <h2>1 · Track a job right now</h2>
+    <p>
+      Paste this into any agent session (Claude Code, Codex, OpenCode…) that is about to
+      do long work. Swap in your job details:
+    </p>
+    <div class="prompt">
+      <div class="label">one-off prompt</div>
+      <pre id="p1">Track this task on Runboard at http://127.0.0.1:7878.
+
+Fetch http://127.0.0.1:7878/skill.md and follow the reporting contract:
+- register a run before starting (project: &lt;area, e.g. "backtests"&gt;, slug: &lt;short stable id&gt;, name, and total if you know it)
+- update progress at least every ~30s or ~1% of the work, whichever is less frequent
+- post log / metric / error events in batches (max 500 per call)
+- attach results as panels (markdown TLDR, charts, images) where useful
+- always finish with status "done" or "failed"
+
+If the dashboard is unreachable, keep working and ignore Runboard.</pre>
+      <button class="copy" data-target="p1">copy</button>
+    </div>
+
+    <h2>2 · Make it permanent</h2>
+    <p>
+      Add this to your repo's <code>AGENTS.md</code> / <code>CLAUDE.md</code> so every
+      agent session reports automatically:
+    </p>
+    <div class="prompt">
+      <div class="label">AGENTS.md snippet</div>
+      <pre id="p2">## Long-running work: Runboard
+
+For any step expected to take longer than ~2 minutes, report progress to
+Runboard at http://127.0.0.1:7878: fetch /skill.md and follow the contract.
+Register a run before starting, update progress as you go, batch your events,
+and always finish with status "done" or "failed".</pre>
+      <button class="copy" data-target="p2">copy</button>
+    </div>
+
+    <h2>3 · When built-in charts aren't enough</h2>
+    <p>
+      Agents can ship their own visualization for a run — it renders in a sandboxed
+      iframe (no network, no page access) with a small bridge SDK:
+    </p>
+    <div class="prompt">
+      <div class="label">custom widget prompt</div>
+      <pre id="p3">On the Runboard run &lt;project&gt;/&lt;slug&gt; (contract: http://127.0.0.1:7878/skill.md),
+add a custom panel showing &lt;what you want — e.g. a PnL heatmap by hour × symbol&gt;.
+
+Use a panel with kind "custom": ship a small self-contained HTML/JS fragment
+(&lt;= 64 KB) that renders from RunPanel.onUpdate(data). The widget has no network
+access — POST everything it needs as panel data.</pre>
+      <button class="copy" data-target="p3">copy</button>
+    </div>
+
+    <h2>4 · What the board tells you</h2>
+    <ul>
+      <li><strong style="color:var(--accent)">running</strong> — recent updates; cards show progress, rate, and ETA (computed by the board, not the agent).</li>
+      <li><strong style="color:var(--yellow)">stalled</strong> — no update for the stall threshold (default 5 min). This is your "is it hung?" answer. Any update revives it.</li>
+      <li><strong style="color:var(--red)">failed</strong> / <strong style="color:var(--green)">done</strong> — terminal states. Click the 🔔 button to get browser notifications for these transitions.</li>
+    </ul>
+    <p>
+      Full API reference: <a href="/skill.md">/skill.md</a> (served by this server, so it
+      always matches the running version). Runs are deleted with
+      <code>DELETE /api/runs/{project}/{slug}</code>.
+    </p>
+  </div>
+  <script>
+    document.querySelectorAll('button.copy').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const text = document.getElementById(btn.dataset.target).textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = 'copied ✓';
+          setTimeout(() => { btn.textContent = 'copy'; }, 1500);
+        } catch (_) {
+          const r = document.createRange();
+          r.selectNodeContents(document.getElementById(btn.dataset.target));
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          btn.textContent = 'selected — press ⌘/Ctrl+C';
+        }
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Runboard</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Run<span>board</span></h1>
+    <div class="controls">
+      <div class="status-filters" id="statusFilters">
+        <button data-status="all" class="active">All</button>
+        <button data-status="running">Running</button>
+        <button data-status="stalled">Stalled</button>
+        <button data-status="failed">Failed</button>
+        <button data-status="done">Done</button>
+      </div>
+      <input id="search" type="search" placeholder="filter by name / project / tag…">
+      <a id="helpBtn" href="/help" title="How to use Runboard (and prompts to give your agents)">❓ how to use</a>
+      <button id="notifyBtn" title="Enable browser notifications for failures, stalls and completions">🔔 alerts</button>
+      <span id="conn" class="conn" title="server-sent events connection">●</span>
+    </div>
+  </header>
+
+  <main>
+    <section id="board" class="board"></section>
+    <section id="detail" class="detail hidden">
+      <button id="backBtn">← board</button>
+      <div id="detailHead"></div>
+      <div id="panels" class="panels"></div>
+      <h3 class="events-title">Event log</h3>
+      <div id="events" class="events"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>

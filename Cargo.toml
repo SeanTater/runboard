@@ -1,0 +1,35 @@
+[package]
+name = "runboard"
+version = "0.1.0"
+edition = "2021"
+description = "A local, agent-friendly dashboard for tracking long-running jobs: progress, logs, panels, and custom widgets. One binary, SQLite, no accounts."
+license = "MIT"
+repository = "https://github.com/SeanTater/runboard"
+homepage = "https://seantater.github.io/runboard/"
+documentation = "https://seantater.github.io/runboard/skill.md"
+readme = "README.md"
+keywords = ["agents", "observability", "dashboard", "monitoring", "llm"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+exclude = ["artifacts/"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+mime_guess = "2"
+rusqlite = { version = "0.32", features = ["bundled", "serde_json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "io-util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
