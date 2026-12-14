@@ -18,7 +18,7 @@ axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 mime_guess = "2"
-rusqlite = { version = "0.32", features = ["bundled", "serde_json"] }
+rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "io-util"] }
