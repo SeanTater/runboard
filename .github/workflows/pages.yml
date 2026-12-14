@@ -28,7 +28,7 @@ jobs:
           cp README.md docs/
           # make the help page work standalone (no server behind it)
           sed -i 's|href="/styles.css"|href="styles.css"|; s|href="/skill.md"|href="skill.md"|g; s|href="/"|href="#"|' docs/index.html
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
