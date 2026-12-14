@@ -26,7 +26,7 @@ jobs:
             names: runboard-aarch64-macos runboard-x86_64-macos
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            name: runboard-x86_64-windows
+            names: runboard-x86_64-windows
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
