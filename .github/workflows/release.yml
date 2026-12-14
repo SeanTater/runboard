@@ -15,16 +15,15 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            name: runboard-x86_64-linux
+            names: runboard-x86_64-linux
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            name: runboard-aarch64-linux
+            names: runboard-aarch64-linux
+          # one macOS runner builds BOTH targets (the queue is the scarcest
+          # resource; two jobs double the waiting)
           - os: macos-latest
-            target: aarch64-apple-darwin
-            name: runboard-aarch64-macos
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            name: runboard-x86_64-macos
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            names: runboard-aarch64-macos runboard-x86_64-macos
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             name: runboard-x86_64-windows
@@ -33,22 +32,28 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets || matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Package (unix)
+      - name: Build & package (unix)
         if: runner.os != 'Windows'
         run: |
-          cp target/${{ matrix.target }}/release/runboard "${{ matrix.name }}"
-          tar czf "${{ matrix.name }}.tar.gz" "${{ matrix.name }}"
-      - name: Package (windows)
+          i=0
+          for target in ${{ matrix.targets || matrix.target }}; do
+            i=$((i+1))
+            name=$(echo ${{ matrix.names }} | cut -d' ' -f$i)
+            cargo build --release --target "$target"
+            cp "target/$target/release/runboard" "$name"
+            tar czf "$name.tar.gz" "$name"
+          done
+      - name: Build & package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "target/${{ matrix.target }}/release/runboard.exe" -DestinationPath "${{ matrix.name }}.zip"
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+          Compress-Archive -Path "target/${{ matrix.target }}/release/runboard.exe" -DestinationPath "${{ matrix.names }}.zip"
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ matrix.name }}.tar.gz
-            ${{ matrix.name }}.zip
+            *.tar.gz
+            *.zip
