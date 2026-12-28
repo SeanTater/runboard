@@ -52,7 +52,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }}
           Compress-Archive -Path "target/${{ matrix.target }}/release/runboard.exe" -DestinationPath "${{ matrix.names }}.zip"
       - name: Upload to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             *.tar.gz
